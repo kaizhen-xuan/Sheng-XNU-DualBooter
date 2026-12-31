@@ -71,6 +71,54 @@ def compute_geometry(userdata: dict, partition_gib: int) -> dict:
     }
 
 
+FORCE_SINGLE_LAYER_ARG = "dpu-layers=1"
+MACOS_SECTION_MARKERS = ("os_overrides", "macos-27.3")
+KERNEL_ARG_BYTE_LIMIT = 999
+
+
+def force_single_layer_scanout(text: str) -> str:
+    """Append dpu-layers=1 to the macOS kernel command line.
+
+    The sm8550 feed enables multi-layer DPU 9.0 scanout by default, which shows
+    the documented cursor-only black screen; dpu-layers=1 opts back into the
+    hardware-verified single-layer direct scanout path.
+    """
+    out = []
+    section = None
+    changed = 0
+    for raw in text.splitlines(keepends=True):
+        newline = "\n" if raw.endswith("\n") else ""
+        body = raw[:-1] if raw.endswith("\n") else raw
+        stripped = body.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped
+        wanted = (
+            section is not None
+            and all(marker in section for marker in MACOS_SECTION_MARKERS)
+            and '"payload"' in section
+        )
+        if wanted and stripped.startswith('"kernel_args"') and stripped.endswith("]"):
+            if FORCE_SINGLE_LAYER_ARG in stripped:
+                changed += 1
+                out.append(body + newline)
+                continue
+            head, _, _tail = body.rpartition("]")
+            body = head + ', "' + FORCE_SINGLE_LAYER_ARG + '"]'
+            items = body.split("[", 1)[1].rsplit("]", 1)[0]
+            flags = [item.strip().strip('"').strip() for item in items.split(",") if item.strip()]
+            joined = " ".join(flags)
+            if len(joined.encode()) > KERNEL_ARG_BYTE_LIMIT:
+                raise PatchError(
+                    f"macOS kernel args would use {len(joined.encode())} bytes; limit is "
+                    f"{KERNEL_ARG_BYTE_LIMIT}"
+                )
+            changed += 1
+        out.append(body + newline)
+    if changed != 1:
+        raise PatchError(f"board.toml: expected one macOS kernel_args list, found {changed}")
+    return "".join(out)
+
+
 def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) -> str:
     lines = text.splitlines(keepends=True)
     section = None
@@ -164,6 +212,7 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         geometry["unixnu_last_lba"],
         data_gib,
     )
+    board_text = force_single_layer_scanout(board_text)
     root_text = patch_root_layout_text(root_layout_path.read_text())
 
     # Validate the patched TOML before writing either file.
