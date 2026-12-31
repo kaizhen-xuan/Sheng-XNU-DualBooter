@@ -60,6 +60,7 @@ workflows:
         script: |
           set -euo pipefail
           brew install dtc llvm lld cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang
+          brew install blacktop/tap/ipsw
           # Rust：NativeMetal 需要 rust-src
           if ! command -v rustup >/dev/null 2>&1; then brew install rustup; fi
           export PATH="$HOME/.cargo/bin:$PATH"
