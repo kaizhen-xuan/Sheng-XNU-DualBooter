@@ -61,6 +61,11 @@ workflows:
           set -euo pipefail
           brew install dtc llvm lld cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang
           brew install blacktop/tap/ipsw
+          # Mesa(Turnip) 用 meson 构建，且模板依赖 Python 的 mako；Codemagic 镜像里没有
+          brew install meson flex || brew install meson
+          python3 -m pip install --upgrade pip >/dev/null 2>&1 || true
+          python3 -m pip install --user mako pyyaml
+          python3 -c "import mako, yaml; print('mako', mako.__version__, 'pyyaml', yaml.__version__)"
           # 不用 brew 的 rustup（keg-only，不带 cargo 代理）。改用官方安装器，
           # 它会生成 ~/.cargo/bin/{cargo,rustc,rustup} 三个代理。
           brew uninstall --force rustup >/dev/null 2>&1 || true
@@ -77,7 +82,7 @@ workflows:
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
           echo "--- 工具自检 ---"
-          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd cargo rustc rustup; do
+          for t in clang xcodebuild make git ninja cmake meson dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd flex cargo rustc rustup; do
             if command -v "$t" >/dev/null 2>&1; then echo "ok   $t -> $(command -v "$t")"; else echo "MISS $t"; fi
           done
           for t in llvm-objcopy llvm-objdump llvm-nm; do
@@ -118,4 +123,6 @@ workflows:
       # 失败时把内层日志和 NativeMetal 构建日志带回来
       - work/UniXNU/out/**/logs/**/*.log
       - work/UniXNU/out/**/logs/*.log
+      - work/UniXNU/out/**/tree/build/**/meson-logs/*.log
+      - work/UniXNU/out/**/tree/build/**/*.log
       - build/**/*.log
