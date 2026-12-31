@@ -1,0 +1,119 @@
+# 放到你 fork 的 .github/workflows/10-unixnu-root.yml。
+# 前提：先跑过 00-disk-probe.yml，结论不是 FAIL。
+# 它只做阶段 C 一件事：产出 unixnu-root.img（Android sparse，逻辑大小 = partition_gib），
+# 切片后作为 Artifact 供你下载。不改仓库配置，不动设备。
+
+name: unixnu-root
+
+on:
+  workflow_dispatch:
+    inputs:
+      partition_gib:
+        description: "unixnu 分区 GiB（必须等于阶段 A 的 --size-gib，整数 ≥64）"
+        required: true
+        default: "160"
+      os:
+        description: "OS profile（macos-27 对应 macOS 27.3 / 26C5035r）"
+        required: true
+        default: "macos-27"
+      ipsw_url:
+        description: "可选：自定义 IPSW 地址（留空则用 board.toml 里的默认）"
+        required: false
+        default: ""
+      skip_xcode_cleanup:
+        description: "磁盘够就别删 Xcode（true/false）"
+        required: true
+        default: "false"
+
+permissions:
+  contents: read
+
+jobs:
+  root:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: 0. 现状
+        run: |
+          sw_vers
+          uname -m
+          python3 --version
+          df -h /System/Volumes/Data
+
+      - name: 1. 腾磁盘
+        if: inputs.skip_xcode_cleanup != 'true'
+        run: |
+          BEFORE=$(df -k /System/Volumes/Data | awk 'NR==2{print $4}')
+          sudo rm -rf /Applications/Xcode*.app || true
+          rm -rf "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Developer/Xcode" || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          AFTER=$(df -k /System/Volumes/Data | awk 'NR==2{print $4}')
+          echo "freed $(( (AFTER-BEFORE)/1048576 )) GiB"
+          df -h /System/Volumes/Data
+
+      - uses: actions/checkout@v4
+
+      - name: 2. 取 UniXNU 与 UniXNU-sheng
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          path: UniXNU
+          submodules: recursive
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU-sheng
+          path: UniXNU-sheng
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: 3. 装 ipsw（AEA 解密需要）
+        run: |
+          brew install blacktop/tap/ipsw
+          ipsw version || true
+
+      - name: 4. 生成 unixnu-root.img
+        env:
+          IPSW_URL: ${{ inputs.ipsw_url }}
+          PARTITION_GIB: ${{ inputs.partition_gib }}
+          OS_PROFILE: ${{ inputs.os }}
+        run: |
+          set -euo pipefail
+          [[ "$PARTITION_GIB" =~ ^[0-9]+$ ]] || { echo "::error::partition_gib 必须是整数"; exit 1; }
+          [ "$PARTITION_GIB" -ge 64 ] || { echo "::error::partition_gib 必须 ≥64"; exit 1; }
+          args=(--unixnu UniXNU --device UniXNU-sheng
+                --os "$OS_PROFILE"
+                --partition-gib "$PARTITION_GIB"
+                --output unixnu-root.img)
+          if [ -n "$IPSW_URL" ]; then args+=(--ipsw "$IPSW_URL"); fi
+          echo "+ python3 tools/make_unixnu_root.py ${args[*]}"
+          df -h /System/Volumes/Data
+          python3 tools/make_unixnu_root.py "${args[@]}"
+          ls -l unixnu-root.img
+          df -h /System/Volumes/Data
+
+      - name: 5. 校验并切片（单片 < 2 GB）
+        run: |
+          set -euo pipefail
+          SHA=$(shasum -a 256 unixnu-root.img | awk '{print $1}')
+          SIZE=$(stat -f %z unixnu-root.img)
+          echo "unixnu-root.img  size=$SIZE  sha256=$SHA"
+          echo "$SHA  unixnu-root.img" > SHA256SUMS.txt
+          echo "size_bytes=$SIZE" >> SHA256SUMS.txt
+          mkdir -p parts
+          split -b 1900m unixnu-root.img parts/unixnu-root.img.part-
+          cd parts && shasum -a 256 unixnu-root.img.part-* >> ../SHA256SUMS.txt && cd ..
+          ls -l parts | head -20
+          cat SHA256SUMS.txt
+
+      - name: 6. 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-root-${{ inputs.os }}-${{ inputs.partition_gib }}gi
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            parts/unixnu-root.img.part-*
+            SHA256SUMS.txt
