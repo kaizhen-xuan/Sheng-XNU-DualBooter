@@ -61,23 +61,32 @@ workflows:
           set -euo pipefail
           brew install dtc llvm lld cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang
           brew install blacktop/tap/ipsw
-          # Rust：NativeMetal 需要 rust-src
-          if ! command -v rustup >/dev/null 2>&1; then brew install rustup; fi
+          # 不用 brew 的 rustup（keg-only，不带 cargo 代理）。改用官方安装器，
+          # 它会生成 ~/.cargo/bin/{cargo,rustc,rustup} 三个代理。
+          brew uninstall --force rustup >/dev/null 2>&1 || true
+          rm -rf "$HOME/.cargo" "$HOME/.rustup"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable --component rust-src
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup toolchain install stable --profile minimal --component rust-src || \
-            rustup-init -y --profile minimal --component rust-src
-          rustup default stable || true
+          rustup default stable
+          rustup component add rust-src || true
+          echo "--- rust 状态 ---"
+          rustup component list --installed || true
+          cargo --version
+          rustc --version
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
-          echo "$(brew --prefix rustup)/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
           echo "--- 工具自检 ---"
-          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd; do
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd cargo rustc rustup; do
             if command -v "$t" >/dev/null 2>&1; then echo "ok   $t -> $(command -v "$t")"; else echo "MISS $t"; fi
           done
           for t in llvm-objcopy llvm-objdump llvm-nm; do
             p="$(brew --prefix llvm)/bin/$t"
             if [ -x "$p" ]; then echo "ok   $t -> $p"; else echo "MISS $t"; fi
           done
+          # 缺任何一个 Rust 代理就直接失败，别浪费后面的分钟
+          command -v cargo >/dev/null || { echo "FATAL: cargo 不可用"; exit 1; }
+          command -v rustc >/dev/null || { echo "FATAL: rustc 不可用"; exit 1; }
 
       - name: 3 构建双启动镜像（XNU 内核就在这一步）
         script: |
@@ -106,3 +115,7 @@ workflows:
       - dist/seed/*.dbr
       - dist/seed/*.json
       - work/unixnu-patch.json
+      # 失败时把内层日志和 NativeMetal 构建日志带回来
+      - work/UniXNU/out/**/logs/**/*.log
+      - work/UniXNU/out/**/logs/*.log
+      - build/**/*.log
