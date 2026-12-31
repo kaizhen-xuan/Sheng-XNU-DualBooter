@@ -67,6 +67,12 @@ workflows:
             brew install "$p" || echo "WARN: brew install $p 失败，跳过"
           done
           brew install blacktop/tap/ipsw || echo "WARN: ipsw 安装失败，跳过"
+          # Wi-Fi 驱动要 clone 一份 linux 稳定树；kernel.org 太慢/易被卡，
+          # 全局改写到 GitHub 镜像（gregkh/linux，确认有 v7.0.14 标签）
+          git config --global url."https://github.com/gregkh/linux".insteadOf \
+            "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
+          git config --global http.version HTTP/1.1
+          git config --global advice.detachedHead false
           PY313="$(brew --prefix python@3.13)/bin"
           "$PY313/python3.13" --version
           # mesa.build 写死 python3.13，而 Codemagic 的 pyenv 只有 3.12 → shim 返回 127
