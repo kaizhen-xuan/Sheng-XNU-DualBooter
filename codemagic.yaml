@@ -63,9 +63,17 @@ workflows:
           brew install blacktop/tap/ipsw
           # Mesa(Turnip) 用 meson 构建，且模板依赖 Python 的 mako；Codemagic 镜像里没有
           brew install meson flex || brew install meson
+          # mesa.build 里写死了 python3.13（Codemagic 的 pyenv 只有 3.12，shim 直接 127）
+          brew install python@3.13
+          PY313="$(brew --prefix python@3.13)/bin"
+          "$PY313/python3.13" --version
+          # 双保险：直接盖掉 pyenv 那个坏 shim，同时把 3.13 排在 PATH 前面
+          ln -sfn "$PY313/python3.13" "$HOME/.pyenv/shims/python3.13" || true
           python3 -m pip install --upgrade pip >/dev/null 2>&1 || true
           python3 -m pip install --user mako pyyaml
+          "$PY313/python3.13" -m pip install --user mako pyyaml || true
           python3 -c "import mako, yaml; print('mako', mako.__version__, 'pyyaml', yaml.__version__)"
+          echo "$PY313" >> "$CM_ENV"
           # 不用 brew 的 rustup（keg-only，不带 cargo 代理）。改用官方安装器，
           # 它会生成 ~/.cargo/bin/{cargo,rustc,rustup} 三个代理。
           brew uninstall --force rustup >/dev/null 2>&1 || true
@@ -82,7 +90,7 @@ workflows:
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
           echo "--- 工具自检 ---"
-          for t in clang xcodebuild make git ninja cmake meson dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd flex cargo rustc rustup; do
+          for t in clang xcodebuild make git ninja cmake meson dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd flex cargo rustc rustup python3 python3.13; do
             if command -v "$t" >/dev/null 2>&1; then echo "ok   $t -> $(command -v "$t")"; else echo "MISS $t"; fi
           done
           for t in llvm-objcopy llvm-objdump llvm-nm; do
