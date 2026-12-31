@@ -1,0 +1,19 @@
+name: macos13-probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-13
+    timeout-minutes: 10
+    steps:
+      - name: sanity
+        run: |
+          echo "runner=$(hostname)"
+          sw_vers
+          uname -m
+          df -h /
