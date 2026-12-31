@@ -1,0 +1,106 @@
+# Codemagic CI — sheng (小米平板 6S Pro) HyperOS + macOS 双启动镜像
+#
+# 目标：在 Codemagic 的 macOS M2 机器上跑作者封装好的 scripts/build-dualboot.sh，
+#       产出 boot-dualboot-12gb.img（unixnu 分区 = 160 GiB）。
+#
+# 免费额度：250 macOS 分钟/月，单次上限 120 分钟，1 个并发。
+# 因此这里只建 12gb 一个 RAM 目标（不建 8gb/16gb），并把耗时的 brew 缓存起来。
+
+workflows:
+  sheng-dualboot-160gib:
+    name: sheng dualboot boot images (160 GiB / 12gb)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+
+    cache:
+      cache_paths:
+        - $HOME/Library/Caches/Homebrew
+        - $HOME/.cargo
+
+    environment:
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        HOMEBREW_NO_ANALYTICS: "1"
+        HOMEBREW_NO_ENV_HINTS: "1"
+        # 与设备上已落盘的 GPT 一致：unixnu = 160 GiB
+        MACOS_PARTITION_GIB: "160"
+        UNIXNU_UNIQUE_CHIP_ID: "00000001"
+        UNIXNU_LAB_PASSWORD: "password"
+        UNIXNU_ALLOW_MISSING_FIRMWARE: "0"
+
+    scripts:
+      - name: 0 preflight 环境盘点
+        script: |
+          set -euo pipefail
+          date -u
+          echo "CM_BUILD_DIR=$CM_BUILD_DIR"
+          df -h / /Users | tail -n +1
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          xcode-select -p || true
+          xcodebuild -version || true
+          brew --version | head -n 1
+          sw_vers
+
+      - name: 1 选最新 Xcode
+        script: |
+          set -euo pipefail
+          XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$XC" ]; then
+            XC="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          [ -n "$XC" ] || { echo "没有找到任何 Xcode.app"; exit 1; }
+          echo "selected $XC"
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$CM_ENV"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          DEVELOPER_DIR="$XC/Contents/Developer" xcodebuild -version
+          DEVELOPER_DIR="$XC/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version || true
+
+      - name: 2 装构建工具链
+        script: |
+          set -euo pipefail
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang
+          # Rust：NativeMetal 需要 rust-src
+          if ! command -v rustup >/dev/null 2>&1; then brew install rustup; fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal --component rust-src || \
+            rustup-init -y --profile minimal --component rust-src
+          rustup default stable || true
+          echo "$HOME/.cargo/bin" >> "$CM_ENV"
+          echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
+          echo "--- 工具自检 ---"
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd; do
+            if command -v "$t" >/dev/null 2>&1; then echo "ok   $t -> $(command -v "$t")"; else echo "MISS $t"; fi
+          done
+          for t in llvm-objcopy llvm-objdump llvm-nm; do
+            p="$(brew --prefix llvm)/bin/$t"
+            if [ -x "$p" ]; then echo "ok   $t -> $p"; else echo "MISS $t"; fi
+          done
+
+      - name: 3 构建双启动镜像（XNU 内核就在这一步）
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          export DUALBOOT_WORK_DIR="$CM_BUILD_DIR/work"
+          export DUALBOOT_OUT_DIR="$CM_BUILD_DIR/dist"
+          date -u
+          bash scripts/build-dualboot.sh \
+            --partition-gib "$MACOS_PARTITION_GIB" \
+            --ram 12gb \
+            --os macos \
+            --page-size 16k \
+            --init-data
+          date -u
+          echo "--- 产物 ---"
+          ls -lR "$CM_BUILD_DIR/dist" | head -n 80
+
+    artifacts:
+      - dist/dualboot/*.img
+      - dist/dualboot/*.json
+      - dist/dualboot/SHA256SUMS
+      - dist/images/*.img
+      - dist/images/kernel.macho
+      - dist/images/package.manifest.json
+      - dist/seed/*.dbr
+      - dist/seed/*.json
+      - work/unixnu-patch.json
