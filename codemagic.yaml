@@ -68,6 +68,7 @@ workflows:
             rustup-init -y --profile minimal --component rust-src
           rustup default stable || true
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
+          echo "$(brew --prefix rustup)/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
           echo "--- 工具自检 ---"
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd; do
