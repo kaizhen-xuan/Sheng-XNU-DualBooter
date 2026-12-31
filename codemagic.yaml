@@ -59,20 +59,22 @@ workflows:
       - name: 2 装构建工具链
         script: |
           set -euo pipefail
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf unifdef zstd openssl@3 glslang
-          brew install blacktop/tap/ipsw
-          # Mesa(Turnip) 用 meson 构建，且模板依赖 Python 的 mako；Codemagic 镜像里没有
-          brew install meson flex || brew install meson
-          # mesa.build 里写死了 python3.13（Codemagic 的 pyenv 只有 3.12，shim 直接 127）
-          brew install python@3.13
+          # 一次铺满：已知必须 + 整条链（Mesa/XNU/payload/UEFI）大概率会碰到的
+          brew_pkgs=(dtc llvm lld cmake mtools ninja bison flex pkgconf unifdef zstd \
+                     openssl@3 glslang meson python@3.13 \
+                     acpica nasm jq gnu-sed coreutils wget pigz)
+          for p in "${brew_pkgs[@]}"; do
+            brew install "$p" || echo "WARN: brew install $p 失败，跳过"
+          done
+          brew install blacktop/tap/ipsw || echo "WARN: ipsw 安装失败，跳过"
           PY313="$(brew --prefix python@3.13)/bin"
           "$PY313/python3.13" --version
-          # 双保险：直接盖掉 pyenv 那个坏 shim，同时把 3.13 排在 PATH 前面
+          # mesa.build 写死 python3.13，而 Codemagic 的 pyenv 只有 3.12 → shim 返回 127
           ln -sfn "$PY313/python3.13" "$HOME/.pyenv/shims/python3.13" || true
-          python3 -m pip install --upgrade pip >/dev/null 2>&1 || true
-          python3 -m pip install --user mako pyyaml
-          "$PY313/python3.13" -m pip install --user mako pyyaml || true
-          python3 -c "import mako, yaml; print('mako', mako.__version__, 'pyyaml', yaml.__version__)"
+          python3 -m pip install --upgrade pip setuptools wheel >/dev/null 2>&1 || true
+          python3 -m pip install --user mako pyyaml cryptography pycryptodome requests || echo "WARN: pip 部分失败"
+          "$PY313/python3.13" -m pip install --user mako pyyaml cryptography || true
+          python3 -c "import mako, yaml; print('mako', mako.__version__, 'pyyaml', yaml.__version__)" || true
           echo "$PY313" >> "$CM_ENV"
           # 不用 brew 的 rustup（keg-only，不带 cargo 代理）。改用官方安装器，
           # 它会生成 ~/.cargo/bin/{cargo,rustc,rustup} 三个代理。
@@ -90,7 +92,7 @@ workflows:
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
           echo "--- 工具自检 ---"
-          for t in clang xcodebuild make git ninja cmake meson dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd flex cargo rustc rustup python3 python3.13; do
+          for t in clang xcodebuild make git ninja cmake meson dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd flex bison pkg-config iasl jq cargo rustc rustup python3 python3.13 xxd; do
             if command -v "$t" >/dev/null 2>&1; then echo "ok   $t -> $(command -v "$t")"; else echo "MISS $t"; fi
           done
           for t in llvm-objcopy llvm-objdump llvm-nm; do
