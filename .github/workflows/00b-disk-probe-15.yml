@@ -1,0 +1,72 @@
+# 放到你 fork 的 .github/workflows/00-disk-probe.yml，然后 Actions → disk-probe → Run workflow。
+# 目的：花 3 分钟把「托管 runner 到底有多少磁盘」这个数字砸实，别拿 6 小时构建去赌。
+
+name: disk-probe-15
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: A. 探针前：机器与磁盘真实状态
+        run: |
+          set -x
+          sw_vers
+          uname -m
+          echo "cpu=$(sysctl -n hw.ncpu)  mem=$(sysctl -n hw.memsize)"
+          echo "--- df -h / ---"
+          df -h /
+          echo "--- df -h /System/Volumes/Data ---"
+          df -h /System/Volumes/Data || true
+          echo "--- 各卷 avaialable（KB 块）---"
+          df -k
+          echo "--- /Applications 占用 ---"
+          du -sh /Applications 2>/dev/null || true
+          ls -1 /Applications | grep -i xcode || echo "no Xcode under /Applications"
+          echo "--- 关键工具 ---"
+          python3 --version
+          which hdiutil git brew ipsw 2>/dev/null || true
+          echo "run-python=$(python3 -c 'import sys;print(sys.version_info[:3])')"
+
+      - name: B. 模拟清理：删 Xcode 与派生数据，再测一次
+        run: |
+          set -x
+          BEFORE=$(df -k /System/Volumes/Data | awk 'NR==2{print $4}')
+          sudo rm -rf /Applications/Xcode*.app || true
+          rm -rf "$HOME/Library/Developer/CoreSimulator" \
+                 "$HOME/Library/Developer/Xcode" \
+                 "$HOME/Library/Developer/CoreSimulator/Caches" || true
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          rm -rf /usr/local/Homebrew/Library/Taps 2>/dev/null || true
+          AFTER=$(df -k /System/Volumes/Data | awk 'NR==2{print $4}')
+          echo "before_kb=$BEFORE  after_kb=$AFTER  freed_kb=$((AFTER-BEFORE))"
+          echo "freed_gib=$(echo "scale=2; ($AFTER-$BEFORE)/1048576" | bc)"
+          df -h /System/Volumes/Data
+
+      - name: C. 结论：能否撑住 16 GiB 中间产物
+        run: |
+          set -e
+          AVAIL_KB=$(df -k /System/Volumes/Data | awk 'NR==2{print $4}')
+          AVAIL_GIB=$((AVAIL_KB / 1048576))
+          echo "清理后可用 ≈ ${AVAIL_GIB} GiB"
+          # 阶段 C 的真实峰值估算：
+          #   ① 下载 IPSW                         ≈ 15 GiB
+          #   ② 解出窗口磁盘映像（可删 IPSW）      ≈ 16 GiB   → 峰值 31 GiB
+          #   ③ unixnu build userdata 出 raw root  ≈ 17 GiB   → 峰值 33 GiB
+          #   ④ 转 full-partition sparse           ≈ 17 GiB   → 峰值 34 GiB
+          # 保守取 34 GiB 为门槛
+          if [ "$AVAIL_GIB" -ge 40 ]; then
+            echo "::notice::RESULT=PASS，磁盘够，可以直接跑 10-unixnu-root.yml"
+          elif [ "$AVAIL_GIB" -ge 34 ]; then
+            echo "::warning::RESULT=MARGINAL（${AVAIL_GIB} GiB ≥ 34 GiB 门槛，但没有余量，构建中途可能 ENOSPC）"
+          else
+            echo "::error::RESULT=FAIL，只有 ${AVAIL_GIB} GiB，装不下 34 GiB 峰值 → 走「借一台 Mac」或 larger runner"
+          fi
+          echo "hdiutil 可用性："
+          hdiutil info >/dev/null && echo "  hdiutil OK"
