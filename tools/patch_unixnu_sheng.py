@@ -71,7 +71,7 @@ def compute_geometry(userdata: dict, partition_gib: int) -> dict:
     }
 
 
-EXTRA_MACOS_ARGS = ("dpu-layers=1", "-v", "boot-progress=2", "data-reset=1")
+EXTRA_MACOS_ARGS = ("dpu-layers=1", "-v", "boot-progress=2")
 AKS_IDENTITY_FROM = "aks-data-identity=1"
 AKS_IDENTITY_TO = "aks-data-identity=2"
 MACOS_SECTION_MARKERS = ("os_overrides", "macos-27.3")
