@@ -285,7 +285,7 @@ if [ -n "$AUTOLOGIN_USER" ]; then
     mcopy -o -i "$ADDON_FAT" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon "$ADDON_PLAIN"
     [ -s "$ADDON_PLAIN" ] || { echo "autologin: GPU addon not found inside payload.img"; exit 12; }
     echo "autologin: GPU addon $ADDON_PLAIN ($(wc -c < "$ADDON_PLAIN") bytes)"
-    printf '%s' "${UNIXNU_LAB_PASSWORD:-}" | python3 "$ROOT/tools/make-macos-autologin-addon.py" \
+    printf '%s' "${UNIXNU_LAB_PASSWORD:-}" | python3 "$ROOT/tools/make-macos-autologin-ngpu.py" \
       "$ADDON_PLAIN" "$ADDON_AUTO" --user "$AUTOLOGIN_USER" --password-stdin
     [ -s "$ADDON_AUTO" ] || { echo "autologin: addon with autologin was not produced"; exit 13; }
     echo "autologin: injected addon $ADDON_AUTO ($(wc -c < "$ADDON_AUTO") bytes)"
