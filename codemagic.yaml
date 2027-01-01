@@ -116,12 +116,23 @@ workflows:
           export DUALBOOT_WORK_DIR="$CM_BUILD_DIR/work"
           export DUALBOOT_OUT_DIR="$CM_BUILD_DIR/dist"
           date -u
+          # v1.0.0 组合：设备仓 tag v1.0.0 = 57c10652（社区实测进桌面的版本）
+          # core 必须显式 pin 到 6a8a3639（v1.0.0 当时 main 的位置），今天的 main 是 WIP
+          export UNIXNU_SHENG_REF="v1.0.0"
+          export UNIXNU_REF="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+          export UEFI_REF="f8cd5789f33614fabee0901fbb512b050efbaa58"
+          echo "unixnu-sheng ref : $UNIXNU_SHENG_REF"
+          echo "core ref         : $UNIXNU_REF"
+          echo "uefi ref         : $UEFI_REF"
           bash scripts/build-dualboot.sh \
             --partition-gib "$MACOS_PARTITION_GIB" \
             --ram 12gb \
             --os macos \
             --page-size 16k \
-            --init-data
+            --init-data \
+            --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
+            --unixnu-ref "$UNIXNU_REF" \
+            --uefi-ref "$UEFI_REF"
           date -u
           echo "--- 产物 ---"
           ls -lR "$CM_BUILD_DIR/dist" | head -n 80
