@@ -265,6 +265,43 @@ fi
   exit 1
 }
 
+# --- macOS 自动登录 + 关闭熄屏/锁屏（官方 make-macos-autologin-addon.py 路线）---
+# 该工具把一组文件加进 NGPUADD2 运行时 addon，内核开机时写进 Data 卷：
+#   Library/LaunchDaemons/org.unixnu.desktop-awake.plist  -> caffeinate -d -i -s 常驻
+#   Library/LaunchDaemons/org.unixnu.autologin.plist      -> install.sh 把 pmset displaysleep/sleep 设为 0、
+#                                                            清掉用户屏保 idleTime、写 autoLoginUser 与
+#                                                            autoLoginUserScreenLocked=false，并 killall loginwindow
+# 不动 Data 种子、不动内核参数、不改卷 UUID，重建一次即可。
+AUTOLOGIN_USER="${UNIXNU_AUTOLOGIN_USER-unixnu}"
+BOOT_PARTITION_BYTES="${SHENG_BOOT_PARTITION_BYTES:-201326592}"
+if [ -n "$AUTOLOGIN_USER" ]; then
+  ADDON_FAT="$WORK_OUT/payload/payload.img"
+  [ -f "$ADDON_FAT" ] || { echo "error: payload.img not found: $ADDON_FAT" >&2; exit 1; }
+  ADDON_PLAIN="$WORK_DIR/gpuaddon.bin"
+  ADDON_AUTO="$WORK_DIR/gpuaddon-autologin.bin"
+  rm -f "$ADDON_PLAIN" "$ADDON_AUTO"
+  echo "autologin: extracting GPU addon from $ADDON_FAT"
+  mcopy -o -i "$ADDON_FAT" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon "$ADDON_PLAIN"
+  [ -s "$ADDON_PLAIN" ] || { echo "error: kernel.macho.gpuaddon not found inside payload.img" >&2; exit 1; }
+  printf '%s' "${UNIXNU_LAB_PASSWORD:-}" | python3 "$ROOT/tools/make_macos_autologin_addon.py" \
+    "$ADDON_PLAIN" "$ADDON_AUTO" --user "$AUTOLOGIN_USER" --password-stdin
+  [ -s "$ADDON_AUTO" ] || { echo "error: autologin addon was not produced" >&2; exit 1; }
+  shopt -s nullglob
+  boot_images=("$WORK_OUT"/boot/boot*.img)
+  shopt -u nullglob
+  [ ${#boot_images[@]} -gt 0 ] || { echo "error: no boot images to patch under $WORK_OUT/boot" >&2; exit 1; }
+  for boot_image in "${boot_images[@]}"; do
+    patched="$WORK_DIR/autologin-$(basename "$boot_image")"
+    rm -f "$patched"
+    python3 "$DEVICE/scripts/repack-sheng-boot.py" "$boot_image" "$patched" \
+      --payload-file "$ADDON_AUTO=EFI/UniXNU/Payloads/kernel.macho.gpuaddon" \
+      --partition-bytes "$BOOT_PARTITION_BYTES"
+    mv -f "$patched" "$boot_image"
+  done
+  cp -f "$ADDON_AUTO" "$WORK_DIR/gpuaddon-autologin.bin"
+  echo "autologin: patched ${#boot_images[@]} boot image(s) for user $AUTOLOGIN_USER"
+fi
+
 rm -rf "$OUT_DIR/seed" "$OUT_DIR/images" "$OUT_DIR/dualboot"
 mkdir -p "$OUT_DIR/seed" "$OUT_DIR/images" "$OUT_DIR/dualboot"
 cp -f "$WORK_OUT"/boot/boot*.img "$OUT_DIR/images/"
