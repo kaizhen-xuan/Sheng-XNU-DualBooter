@@ -118,36 +118,52 @@ workflows:
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
 
-          # ---- clang 兜底包装器 ----
-          # Xcode 27 的 SDK 把 sprintf 标为 deprecated，EDK2 BaseTools(VfrCompile)
-          # 编译时会被 -Werror 打成错误。包装器剥掉 -Werror、静音该告警。
+          # ---- UEFI 工具链目录（照抄上游 package.yml 的 CLANG_BIN 机制）----
+          # EDK2 BaseTools 的 header.makefile 里是 `CC ?= $(CLANG_BIN)clang`，
+          # 而且 C 参数带 -Werror。不设 CLANG_BIN 就退回到 Xcode clang，
+          # Xcode 27 的 SDK 里 sprintf 已被标 deprecated → VfrLexer/VfrCompile 编不过。
+          # 上游用 Homebrew llvm 的 clang；这里再包一层，顺手剥掉 -Werror。
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          LLD_PREFIX="$(brew --prefix lld)"
+          TOOLCHAIN_DIR="$CM_BUILD_DIR/uefi-toolchain"
+          rm -rf "$TOOLCHAIN_DIR"; mkdir -p "$TOOLCHAIN_DIR"
+          REAL_LLVM_CLANG="$LLVM_PREFIX/bin/clang"
+          REAL_LLVM_CLANGXX="$LLVM_PREFIX/bin/clang++"
+          mk_wrap() {
+            local out="$1" real="$2"
+            {
+              echo '#!/bin/bash'
+              echo 'a=()'
+              echo 'for x in "$@"; do case "$x" in -Werror|-Werror=*) continue ;; esac; a+=("$x"); done'
+              echo "exec \"$real\" \"\${a[@]}\" -Wno-deprecated-declarations -Wno-error"
+            } > "$out"
+            chmod +x "$out"
+          }
+          mk_wrap "$TOOLCHAIN_DIR/clang" "$REAL_LLVM_CLANG"
+          mk_wrap "$TOOLCHAIN_DIR/clang++" "$REAL_LLVM_CLANGXX"
+          for n in llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-objdump llvm-ar; do
+            [ -x "$LLVM_PREFIX/bin/$n" ] && ln -sf "$LLVM_PREFIX/bin/$n" "$TOOLCHAIN_DIR/$n"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$CM_ENV"
+          echo "TOOLCHAIN_DIR=$TOOLCHAIN_DIR" >> "$CM_ENV"
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$CM_ENV"
+          echo ">>> UEFI 工具链目录 $TOOLCHAIN_DIR"
+          ls -l "$TOOLCHAIN_DIR"
+          "$TOOLCHAIN_DIR/clang" --version | head -n 2
+
+          # ---- clang 兜底包装器（XNU/Mesa 走 Xcode clang 时用）----
           if [ "${NO_OLD_XCODE:-0}" = "1" ]; then
             WRAP="$HOME/clangwrap"
             mkdir -p "$WRAP"
             REAL_CLANG="$(xcrun -f clang)"
             REAL_CLANGXX="$(xcrun -f clang++)"
             echo ">>> 启用 clang 包装器  真身: $REAL_CLANG"
-            write_wrap() {
-              local target="$1" real="$2"
-              {
-                echo '#!/bin/bash'
-                echo 'args=()'
-                echo 'for a in "$@"; do'
-                echo '  case "$a" in'
-                echo '    -Werror|-Werror=*) continue ;;'
-                echo '  esac'
-                echo '  args+=("$a")'
-                echo 'done'
-                echo "exec $real \"\${args[@]}\" -Wno-deprecated-declarations -Wno-error"
-              } > "$target"
-              chmod +x "$target"
-            }
-            write_wrap "$WRAP/clang" "$REAL_CLANG"
-            write_wrap "$WRAP/cc" "$REAL_CLANG"
-            write_wrap "$WRAP/clang++" "$REAL_CLANGXX"
-            write_wrap "$WRAP/c++" "$REAL_CLANGXX"
+            mk_wrap "$WRAP/clang" "$REAL_CLANG"
+            mk_wrap "$WRAP/cc" "$REAL_CLANG"
+            mk_wrap "$WRAP/clang++" "$REAL_CLANGXX"
+            mk_wrap "$WRAP/c++" "$REAL_CLANGXX"
             echo "$WRAP" >> "$CM_ENV"
-            cat "$WRAP/clang"
           else
             echo ">>> 用真 Xcode 26.x，不加包装器"
           fi
@@ -181,6 +197,7 @@ workflows:
           echo "unixnu-sheng ref : $UNIXNU_SHENG_REF"
           echo "core ref         : $UNIXNU_REF"
           echo "uefi ref         : $UEFI_REF"
+          echo "CLANG_BIN        : ${CLANG_BIN:-<未设置>}"
           set +e
           bash scripts/build-dualboot.sh \
             --partition-gib "$MACOS_PARTITION_GIB" \
@@ -191,19 +208,22 @@ workflows:
             --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
             --unixnu-ref "$UNIXNU_REF" \
             --uefi-ref "$UEFI_REF"
-          rc=$?
+          BUILD_RC=$?
           set -e
-          if [ "$rc" -ne 0 ]; then
-            echo "############ 构建失败 rc=$rc，抓内层日志 ############"
-            fail=0
+          if [ "${BUILD_RC:-1}" -ne 0 ]; then
+            echo "############ 构建失败 rc=${BUILD_RC:-?}，抓内层日志 ############"
+            n=0
             while IFS= read -r f; do
+              n=$((n+1))
               echo "================ $f ================"
-              tail -n 150 "$f" || true
-              fail=$((fail+1))
-              [ "$fail" -ge 6 ] && break
-            done < <(find "$CM_BUILD_DIR/work" -name '*.log' -size +0c 2>/dev/null | grep -Ei 'uefi|edk|basetools|vfr|package|build' | head -n 20)
+              echo "--- error/fatal 行 ---"
+              grep -n -i -E 'error:|fatal|Error [0-9]' "$f" | head -n 40 || true
+              echo "--- 尾部 80 行 ---"
+              tail -n 80 "$f" || true
+              [ "$n" -ge 6 ] && break
+            done < <(find "$CM_BUILD_DIR/work" -name '*.log' -size +0c 2>/dev/null | head -n 40)
             echo "############ 日志抓取结束 ############"
-            exit "$rc"
+            exit "${BUILD_RC:-1}"
           fi
           date -u
           echo "--- 产物 ---"
