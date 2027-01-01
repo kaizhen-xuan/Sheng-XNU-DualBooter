@@ -266,17 +266,12 @@ fi
 }
 
 # --- macOS 自动登录 + 关闭熄屏/锁屏（官方 make-macos-autologin-addon.py 路线）---
-# 该工具把一组文件加进 NGPUADD2 运行时 addon，内核开机时写进 Data 卷：
-#   Library/LaunchDaemons/org.unixnu.desktop-awake.plist  -> caffeinate -d -i -s 常驻
-#   Library/LaunchDaemons/org.unixnu.autologin.plist      -> install.sh 把 pmset displaysleep/sleep 设为 0、
-#                                                            清掉用户屏保 idleTime、写 autoLoginUser 与
-#                                                            autoLoginUserScreenLocked=false，并 killall loginwindow
-# 不动 Data 种子、不动内核参数、不改卷 UUID。这一段失败不会中断构建：
-# 失败时只打印诊断，镜像照常出包（但锁屏问题依旧），日志里会有 "autologin: PATCH FAILED"。
+# 官方 boot 镜像头是 v4（ramdisk_size=0），repack-sheng-boot.py 只吃 v0，故不能字节级重打包。
+# 改为：把 patch 后的 addon 直接换进 payload.img（未压缩 FAT16），再用 unixnu bootimg 重封。
+# 不动 Data 种子、不动内核参数、不改卷 UUID。整段失败不阻断出包，只打印诊断。
 AUTOLOGIN_USER="${UNIXNU_AUTOLOGIN_USER-unixnu}"
-BOOT_PARTITION_BYTES="${SHENG_BOOT_PARTITION_BYTES:-201326592}"
 if [ -n "$AUTOLOGIN_USER" ]; then
-  echo "autologin: begin (user=$AUTOLOGIN_USER, boot partition=$BOOT_PARTITION_BYTES bytes, password ${UNIXNU_LAB_PASSWORD:+set})"
+  echo "autologin: begin (user=$AUTOLOGIN_USER, password ${UNIXNU_LAB_PASSWORD:+set})"
   set +e
   (
     set -e
@@ -284,7 +279,8 @@ if [ -n "$AUTOLOGIN_USER" ]; then
     [ -f "$ADDON_FAT" ] || { echo "autologin: payload.img missing: $ADDON_FAT"; exit 11; }
     ADDON_PLAIN="$WORK_DIR/gpuaddon.bin"
     ADDON_AUTO="$WORK_DIR/gpuaddon-autologin.bin"
-    rm -f "$ADDON_PLAIN" "$ADDON_AUTO"
+    ADDON_READ="$WORK_DIR/gpuaddon-readback.bin"
+    rm -f "$ADDON_PLAIN" "$ADDON_AUTO" "$ADDON_READ"
     echo "autologin: extracting GPU addon from $ADDON_FAT"
     mcopy -o -i "$ADDON_FAT" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon "$ADDON_PLAIN"
     [ -s "$ADDON_PLAIN" ] || { echo "autologin: GPU addon not found inside payload.img"; exit 12; }
@@ -293,18 +289,28 @@ if [ -n "$AUTOLOGIN_USER" ]; then
       "$ADDON_PLAIN" "$ADDON_AUTO" --user "$AUTOLOGIN_USER" --password-stdin
     [ -s "$ADDON_AUTO" ] || { echo "autologin: addon with autologin was not produced"; exit 13; }
     echo "autologin: injected addon $ADDON_AUTO ($(wc -c < "$ADDON_AUTO") bytes)"
+    echo "autologin: replacing GPU addon inside payload.img"
+    mcopy -o -i "$ADDON_FAT" "$ADDON_AUTO" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon
+    mcopy -o -i "$ADDON_FAT" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon "$ADDON_READ"
+    cmp -s "$ADDON_AUTO" "$ADDON_READ" || { echo "autologin: readback differs from the patched addon"; exit 14; }
+    echo "autologin: readback verified ($(wc -c < "$ADDON_READ") bytes, byte-identical)"
+    case "$PAGE_EFFECTIVE" in
+      16k|16K|16384) PAGE_BYTES=16384 ;;
+      *) PAGE_BYTES=4096 ;;
+    esac
     shopt -s nullglob
     boot_images=("$WORK_OUT"/boot/boot*.img)
     shopt -u nullglob
-    [ ${#boot_images[@]} -gt 0 ] || { echo "autologin: no boot images under $WORK_OUT/boot"; exit 14; }
+    [ ${#boot_images[@]} -gt 0 ] || { echo "autologin: no boot images under $WORK_OUT/boot"; exit 15; }
     for boot_image in "${boot_images[@]}"; do
-      patched="$WORK_DIR/autologin-$(basename "$boot_image")"
-      rm -f "$patched"
-      echo "autologin: repacking $(basename "$boot_image")"
-      python3 "$DEVICE/scripts/repack-sheng-boot.py" "$boot_image" "$patched" \
-        --payload-file "$ADDON_AUTO=EFI/UniXNU/Payloads/kernel.macho.gpuaddon" \
-        --partition-bytes "$BOOT_PARTITION_BYTES"
-      mv -f "$patched" "$boot_image"
+      echo "autologin: re-packing $(basename "$boot_image") with the patched payload"
+      ( cd "$DEVICE" && \
+        SHENG_RAM_GB=12 \
+        UNIXNU_PAGE_SIZE="$PAGE_BYTES" \
+        UNIXNU_GPU_BACKEND=native \
+        UNIXNU_UNIQUE_CHIP_ID="${UNIXNU_UNIQUE_CHIP_ID:-00000001}" \
+        UNIXNU_FIRMWARE_DEFINES="${BASE_FW_DEFINES:-}SHENG_RAM_GB=12" \
+        python3 "$UNIXNU_PATH/unixnu" bootimg -D "$DEVICE" --os "$OS_ARG" --uefi "$UEFI_PATH" -o "$boot_image" )
     done
     echo "autologin: patched ${#boot_images[@]} boot image(s) for user $AUTOLOGIN_USER"
   )
@@ -316,7 +322,6 @@ if [ -n "$AUTOLOGIN_USER" ]; then
     echo "autologin: PATCH OK"
   fi
 fi
-
 rm -rf "$OUT_DIR/seed" "$OUT_DIR/images" "$OUT_DIR/dualboot"
 mkdir -p "$OUT_DIR/seed" "$OUT_DIR/images" "$OUT_DIR/dualboot"
 cp -f "$WORK_OUT"/boot/boot*.img "$OUT_DIR/images/"
