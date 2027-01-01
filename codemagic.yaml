@@ -5,6 +5,13 @@
 #
 # 免费额度：250 macOS 分钟/月，单次上限 120 分钟，1 个并发。
 # 因此这里只建 12gb 一个 RAM 目标（不建 8gb/16gb），并把耗时的 brew 缓存起来。
+#
+# 第 9 轮失败：v1.0.0 组合下 uefi-sheng 会从源码编 EDK2 BaseTools，
+#   make: *** [VfrCompile] Error 2 —— 用了 Xcode 27.2 的 SDK，sprintf 弃用告警把编译打断。
+# 上游 v1.0.0 package.yml 专门 select Xcode 26.x 规避。这里做三重保险：
+#   1) 按 Info.plist 真实版本挑 26.x（不靠目录名通配）
+#   2) 挑不到 26.x 就挂 clang 包装器：剥掉 -Werror、静音 -Wdeprecated-declarations
+#   3) 失败时把内层 package.log 尾段打到构建输出，不再盲猜
 
 workflows:
   sheng-dualboot-160gib:
@@ -36,30 +43,45 @@ workflows:
           date -u
           echo "CM_BUILD_DIR=$CM_BUILD_DIR"
           df -h / /Users | tail -n +1
-          ls -d /Applications/Xcode*.app 2>/dev/null || true
-          xcode-select -p || true
-          xcodebuild -version || true
-          brew --version | head -n 1
           sw_vers
 
-      - name: 1 选最新 Xcode
+      - name: 1 选 Xcode（按 Info.plist 真实版本，优先 26.x）
         script: |
           set -euo pipefail
-          XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -z "$XC" ]; then
-            XC="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          echo "=== 现有 Xcode 及版本 ==="
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            v="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo unknown)"
+            echo "  $app  版本=$v"
+          done
+          SEL=""; SELV=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            v="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || echo 0)"
+            case "$v" in
+              26.*) ;;
+              *) continue ;;
+            esac
+            if [ -z "$SELV" ] || [ "$(printf '%s\n%s\n' "$SELV" "$v" | sort -V | tail -n 1)" = "$v" ]; then
+              SEL="$app"; SELV="$v"
+            fi
+          done
+          if [ -n "$SEL" ]; then
+            echo ">>> 选中 Xcode $SELV : $SEL"
+            echo "DEVELOPER_DIR=$SEL/Contents/Developer" >> "$CM_ENV"
+            echo "NO_OLD_XCODE=0" >> "$CM_ENV"
+            sudo xcode-select -s "$SEL/Contents/Developer"
+            DEVELOPER_DIR="$SEL/Contents/Developer" xcodebuild -version
+          else
+            echo ">>> 没有 Xcode 26.x，下一步启用 clang 包装器兜底"
+            echo "NO_OLD_XCODE=1" >> "$CM_ENV"
+            xcodebuild -version || true
+            xcode-select -p || true
           fi
-          [ -n "$XC" ] || { echo "没有找到任何 Xcode.app"; exit 1; }
-          echo "selected $XC"
-          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$CM_ENV"
-          sudo xcode-select -s "$XC/Contents/Developer"
-          DEVELOPER_DIR="$XC/Contents/Developer" xcodebuild -version
-          DEVELOPER_DIR="$XC/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version || true
 
-      - name: 2 装构建工具链
+      - name: 2 装构建工具链（含 clang 兜底包装器）
         script: |
           set -euo pipefail
-          # 一次铺满：已知必须 + 整条链（Mesa/XNU/payload/UEFI）大概率会碰到的
           brew_pkgs=(dtc llvm lld cmake mtools ninja bison flex pkgconf unifdef zstd \
                      openssl@3 glslang meson python@3.13 \
                      acpica nasm jq gnu-sed coreutils wget pigz)
@@ -91,12 +113,45 @@ workflows:
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup default stable
           rustup component add rust-src || true
-          echo "--- rust 状态 ---"
-          rustup component list --installed || true
           cargo --version
           rustc --version
           echo "$HOME/.cargo/bin" >> "$CM_ENV"
           echo "$(brew --prefix bison)/bin" >> "$CM_ENV"
+
+          # ---- clang 兜底包装器 ----
+          # Xcode 27 的 SDK 把 sprintf 标为 deprecated，EDK2 BaseTools(VfrCompile)
+          # 编译时会被 -Werror 打成错误。包装器剥掉 -Werror、静音该告警。
+          if [ "${NO_OLD_XCODE:-0}" = "1" ]; then
+            WRAP="$HOME/clangwrap"
+            mkdir -p "$WRAP"
+            REAL_CLANG="$(xcrun -f clang)"
+            REAL_CLANGXX="$(xcrun -f clang++)"
+            echo ">>> 启用 clang 包装器  真身: $REAL_CLANG"
+            write_wrap() {
+              local target="$1" real="$2"
+              {
+                echo '#!/bin/bash'
+                echo 'args=()'
+                echo 'for a in "$@"; do'
+                echo '  case "$a" in'
+                echo '    -Werror|-Werror=*) continue ;;'
+                echo '  esac'
+                echo '  args+=("$a")'
+                echo 'done'
+                echo "exec $real \"\${args[@]}\" -Wno-deprecated-declarations -Wno-error"
+              } > "$target"
+              chmod +x "$target"
+            }
+            write_wrap "$WRAP/clang" "$REAL_CLANG"
+            write_wrap "$WRAP/cc" "$REAL_CLANG"
+            write_wrap "$WRAP/clang++" "$REAL_CLANGXX"
+            write_wrap "$WRAP/c++" "$REAL_CLANGXX"
+            echo "$WRAP" >> "$CM_ENV"
+            cat "$WRAP/clang"
+          else
+            echo ">>> 用真 Xcode 26.x，不加包装器"
+          fi
+
           echo "--- 工具自检 ---"
           for t in clang xcodebuild make git ninja cmake meson dtc fdtget fdtput aea compression_tool mformat mcopy unifdef zstd flex bison pkg-config iasl jq cargo rustc rustup python3 python3.13 xxd; do
             if command -v "$t" >/dev/null 2>&1; then echo "ok   $t -> $(command -v "$t")"; else echo "MISS $t"; fi
@@ -105,9 +160,9 @@ workflows:
             p="$(brew --prefix llvm)/bin/$t"
             if [ -x "$p" ]; then echo "ok   $t -> $p"; else echo "MISS $t"; fi
           done
-          # 缺任何一个 Rust 代理就直接失败，别浪费后面的分钟
           command -v cargo >/dev/null || { echo "FATAL: cargo 不可用"; exit 1; }
           command -v rustc >/dev/null || { echo "FATAL: rustc 不可用"; exit 1; }
+          clang --version | head -n 2 || true
 
       - name: 3 构建双启动镜像（XNU 内核就在这一步）
         script: |
@@ -116,6 +171,8 @@ workflows:
           export DUALBOOT_WORK_DIR="$CM_BUILD_DIR/work"
           export DUALBOOT_OUT_DIR="$CM_BUILD_DIR/dist"
           date -u
+          echo "DEVELOPER_DIR=${DEVELOPER_DIR:-<未设置>}"
+          echo "PATH=$PATH"
           # v1.0.0 组合：设备仓 tag v1.0.0 = 57c10652（社区实测进桌面的版本）
           # core 必须显式 pin 到 6a8a3639（v1.0.0 当时 main 的位置），今天的 main 是 WIP
           export UNIXNU_SHENG_REF="v1.0.0"
@@ -124,6 +181,7 @@ workflows:
           echo "unixnu-sheng ref : $UNIXNU_SHENG_REF"
           echo "core ref         : $UNIXNU_REF"
           echo "uefi ref         : $UEFI_REF"
+          set +e
           bash scripts/build-dualboot.sh \
             --partition-gib "$MACOS_PARTITION_GIB" \
             --ram 12gb \
@@ -133,6 +191,20 @@ workflows:
             --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
             --unixnu-ref "$UNIXNU_REF" \
             --uefi-ref "$UEFI_REF"
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "############ 构建失败 rc=$rc，抓内层日志 ############"
+            fail=0
+            while IFS= read -r f; do
+              echo "================ $f ================"
+              tail -n 150 "$f" || true
+              fail=$((fail+1))
+              [ "$fail" -ge 6 ] && break
+            done < <(find "$CM_BUILD_DIR/work" -name '*.log' -size +0c 2>/dev/null | grep -Ei 'uefi|edk|basetools|vfr|package|build' | head -n 20)
+            echo "############ 日志抓取结束 ############"
+            exit "$rc"
+          fi
           date -u
           echo "--- 产物 ---"
           ls -lR "$CM_BUILD_DIR/dist" | head -n 80
