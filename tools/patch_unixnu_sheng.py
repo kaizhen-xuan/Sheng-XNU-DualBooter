@@ -71,7 +71,7 @@ def compute_geometry(userdata: dict, partition_gib: int) -> dict:
     }
 
 
-FORCE_SINGLE_LAYER_ARG = "dpu-layers=1"
+EXTRA_MACOS_ARGS = ("dpu-layers=1", "-v", "boot-progress=2")
 MACOS_SECTION_MARKERS = ("os_overrides", "macos-27.3")
 KERNEL_ARG_BYTE_LIMIT = 999
 
@@ -98,14 +98,13 @@ def force_single_layer_scanout(text: str) -> str:
             and '"payload"' in section
         )
         if wanted and stripped.startswith('"kernel_args"') and stripped.endswith("]"):
-            if FORCE_SINGLE_LAYER_ARG in stripped:
-                changed += 1
-                out.append(body + newline)
-                continue
-            head, _, _tail = body.rpartition("]")
-            body = head + ', "' + FORCE_SINGLE_LAYER_ARG + '"]'
             items = body.split("[", 1)[1].rsplit("]", 1)[0]
             flags = [item.strip().strip('"').strip() for item in items.split(",") if item.strip()]
+            missing = [a for a in EXTRA_MACOS_ARGS if a not in flags]
+            if missing:
+                head, _, _tail = body.rpartition("]")
+                body = head + "".join(', "' + a + '"' for a in missing) + "]"
+                flags = flags + missing
             joined = " ".join(flags)
             if len(joined.encode()) > KERNEL_ARG_BYTE_LIMIT:
                 raise PatchError(
