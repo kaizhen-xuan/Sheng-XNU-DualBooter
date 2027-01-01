@@ -271,35 +271,50 @@ fi
 #   Library/LaunchDaemons/org.unixnu.autologin.plist      -> install.sh 把 pmset displaysleep/sleep 设为 0、
 #                                                            清掉用户屏保 idleTime、写 autoLoginUser 与
 #                                                            autoLoginUserScreenLocked=false，并 killall loginwindow
-# 不动 Data 种子、不动内核参数、不改卷 UUID，重建一次即可。
+# 不动 Data 种子、不动内核参数、不改卷 UUID。这一段失败不会中断构建：
+# 失败时只打印诊断，镜像照常出包（但锁屏问题依旧），日志里会有 "autologin: PATCH FAILED"。
 AUTOLOGIN_USER="${UNIXNU_AUTOLOGIN_USER-unixnu}"
 BOOT_PARTITION_BYTES="${SHENG_BOOT_PARTITION_BYTES:-201326592}"
 if [ -n "$AUTOLOGIN_USER" ]; then
-  ADDON_FAT="$WORK_OUT/payload/payload.img"
-  [ -f "$ADDON_FAT" ] || { echo "error: payload.img not found: $ADDON_FAT" >&2; exit 1; }
-  ADDON_PLAIN="$WORK_DIR/gpuaddon.bin"
-  ADDON_AUTO="$WORK_DIR/gpuaddon-autologin.bin"
-  rm -f "$ADDON_PLAIN" "$ADDON_AUTO"
-  echo "autologin: extracting GPU addon from $ADDON_FAT"
-  mcopy -o -i "$ADDON_FAT" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon "$ADDON_PLAIN"
-  [ -s "$ADDON_PLAIN" ] || { echo "error: kernel.macho.gpuaddon not found inside payload.img" >&2; exit 1; }
-  printf '%s' "${UNIXNU_LAB_PASSWORD:-}" | python3 "$ROOT/tools/make_macos_autologin_addon.py" \
-    "$ADDON_PLAIN" "$ADDON_AUTO" --user "$AUTOLOGIN_USER" --password-stdin
-  [ -s "$ADDON_AUTO" ] || { echo "error: autologin addon was not produced" >&2; exit 1; }
-  shopt -s nullglob
-  boot_images=("$WORK_OUT"/boot/boot*.img)
-  shopt -u nullglob
-  [ ${#boot_images[@]} -gt 0 ] || { echo "error: no boot images to patch under $WORK_OUT/boot" >&2; exit 1; }
-  for boot_image in "${boot_images[@]}"; do
-    patched="$WORK_DIR/autologin-$(basename "$boot_image")"
-    rm -f "$patched"
-    python3 "$DEVICE/scripts/repack-sheng-boot.py" "$boot_image" "$patched" \
-      --payload-file "$ADDON_AUTO=EFI/UniXNU/Payloads/kernel.macho.gpuaddon" \
-      --partition-bytes "$BOOT_PARTITION_BYTES"
-    mv -f "$patched" "$boot_image"
-  done
-  cp -f "$ADDON_AUTO" "$WORK_DIR/gpuaddon-autologin.bin"
-  echo "autologin: patched ${#boot_images[@]} boot image(s) for user $AUTOLOGIN_USER"
+  echo "autologin: begin (user=$AUTOLOGIN_USER, boot partition=$BOOT_PARTITION_BYTES bytes, password ${UNIXNU_LAB_PASSWORD:+set})"
+  set +e
+  (
+    set -e
+    ADDON_FAT="$WORK_OUT/payload/payload.img"
+    [ -f "$ADDON_FAT" ] || { echo "autologin: payload.img missing: $ADDON_FAT"; exit 11; }
+    ADDON_PLAIN="$WORK_DIR/gpuaddon.bin"
+    ADDON_AUTO="$WORK_DIR/gpuaddon-autologin.bin"
+    rm -f "$ADDON_PLAIN" "$ADDON_AUTO"
+    echo "autologin: extracting GPU addon from $ADDON_FAT"
+    mcopy -o -i "$ADDON_FAT" ::/EFI/UniXNU/Payloads/kernel.macho.gpuaddon "$ADDON_PLAIN"
+    [ -s "$ADDON_PLAIN" ] || { echo "autologin: GPU addon not found inside payload.img"; exit 12; }
+    echo "autologin: GPU addon $ADDON_PLAIN ($(wc -c < "$ADDON_PLAIN") bytes)"
+    printf '%s' "${UNIXNU_LAB_PASSWORD:-}" | python3 "$ROOT/tools/make-macos-autologin-addon.py" \
+      "$ADDON_PLAIN" "$ADDON_AUTO" --user "$AUTOLOGIN_USER" --password-stdin
+    [ -s "$ADDON_AUTO" ] || { echo "autologin: addon with autologin was not produced"; exit 13; }
+    echo "autologin: injected addon $ADDON_AUTO ($(wc -c < "$ADDON_AUTO") bytes)"
+    shopt -s nullglob
+    boot_images=("$WORK_OUT"/boot/boot*.img)
+    shopt -u nullglob
+    [ ${#boot_images[@]} -gt 0 ] || { echo "autologin: no boot images under $WORK_OUT/boot"; exit 14; }
+    for boot_image in "${boot_images[@]}"; do
+      patched="$WORK_DIR/autologin-$(basename "$boot_image")"
+      rm -f "$patched"
+      echo "autologin: repacking $(basename "$boot_image")"
+      python3 "$DEVICE/scripts/repack-sheng-boot.py" "$boot_image" "$patched" \
+        --payload-file "$ADDON_AUTO=EFI/UniXNU/Payloads/kernel.macho.gpuaddon" \
+        --partition-bytes "$BOOT_PARTITION_BYTES"
+      mv -f "$patched" "$boot_image"
+    done
+    echo "autologin: patched ${#boot_images[@]} boot image(s) for user $AUTOLOGIN_USER"
+  )
+  autologin_rc=$?
+  set -e
+  if [ "$autologin_rc" -ne 0 ]; then
+    echo "autologin: PATCH FAILED rc=$autologin_rc — 镜像未包含自动登录，刷机后锁屏依旧，请把上面 autologin: 开头的日志发出来"
+  else
+    echo "autologin: PATCH OK"
+  fi
 fi
 
 rm -rf "$OUT_DIR/seed" "$OUT_DIR/images" "$OUT_DIR/dualboot"
