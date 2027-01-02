@@ -12,16 +12,20 @@ macOS does not mount the iPadOS "daemons/" union over /System/Library/LaunchDaem
 in /Library/LaunchDaemons starts only after loginwindow has launched (build-boot-runtime.py,
 "too late for an automatic login"). So:
 
-  * loginwindow preferences are written into the Data volume before launchd starts;
-  * a LaunchDaemon finishes the job at runtime exactly as the upstream tool does: install
-    /private/etc/kcpassword, then restart loginwindow so it re-reads both files;
-  * every step reports itself through com.apple.loginwindow's LoginwindowText, which the login
-    window displays on screen -- that works with no keyboard, no SSH and no log access.
+The auto-login pair itself (autoLoginUser plus /private/etc/kcpassword) is owned by the Data seed:
+scripts/make-macos-data-seed.py --auto-login writes both files (lines 268-273), and the CI now
+builds that seed with --init-data. So this addon deliberately does NOT write
+Library/Preferences/com.apple.loginwindow.plist any more: replacing that plist would drop whatever
+keys loginwindow saved and could mask a working seed. It only:
+
+  * runs a LaunchDaemon that merges (never replaces) the loginwindow preferences with defaults,
+    keeps the panel awake, and restarts loginwindow if the console still is not ours;
+  * reports every step through LoginwindowText, which the login window shows on screen -- that
+    works with no keyboard, no SSH and no log access.
 
 LoginwindowText values (bottom of the login window, may wrap):
 
-    UNIXNU S1 prefs armed          the preferences file itself is honoured by loginwindow
-    UNIXNU S2 etc=<state> kcp=<state> daemon ran; etc/kcp tell what happened
+    UNIXNU S2 etc=<state> kcp=<state>   daemon ran; etc/kcp tell what happened
 """
 import argparse
 import importlib.util
@@ -45,6 +49,9 @@ LEGACY = {
     'autologin/kcpassword',
     'autologin/install.sh',
     'Library/LaunchDaemons/org.unixnu.graphics-log.plist',
+    # The loginwindow preferences belong to the Data seed (--auto-login); drop any copy this
+    # addon used to carry so it can never overwrite what seed wrote.
+    'Library/Preferences/com.apple.loginwindow.plist',
 }
 
 # Deliberately no "set -e": every step reports, nothing aborts the chain silently.
@@ -142,23 +149,13 @@ def main():
     codec = codec_module()
     original = codec.read(args.input)
 
-    existing = {name for name, _, _ in original}
-    loginwindow = {}
-    if LOGINWINDOW_PATH in existing:
-        loginwindow = plistlib.loads(dict((n, d) for n, _, d in original)[LOGINWINDOW_PATH])
-    loginwindow['autoLoginUser'] = args.user
-    loginwindow['autoLoginUserScreenLocked'] = False
-    loginwindow['LoginwindowText'] = BANNER_BUILD
-    loginwindow['DisableScreenLockPref'] = False
-
     job = dict(Label='org.unixnu.autologin', RunAtLoad=True,
                ProgramArguments=['/bin/sh', HELPER_PREFIX + 'install.sh'],
                StandardOutPath='/private/var/log/unixnu-autologin.log',
                StandardErrorPath='/private/var/log/unixnu-autologin.log')
     awake = dict(Label='org.unixnu.desktop-awake', RunAtLoad=True, KeepAlive=True,
                  ProgramArguments=['/usr/bin/caffeinate', '-d', '-i', '-s'])
-    additions = [(LOGINWINDOW_PATH, 0o644, plistlib.dumps(loginwindow, fmt=plistlib.FMT_BINARY)),
-                 (ADDON_HELPER + 'user', 0o644, (args.user + '\n').encode()),
+    additions = [(ADDON_HELPER + 'user', 0o644, (args.user + '\n').encode()),
                  (ADDON_HELPER + 'kcpassword', 0o600, encoded),
                  (ADDON_HELPER + 'install.sh', 0o755, INSTALLER.replace('@BASE@', HELPER_PREFIX.rstrip('/')).encode()),
                  (JOB_PATH, 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML)),
