@@ -49,6 +49,9 @@ LEGACY = {
     'autologin/kcpassword',
     'autologin/install.sh',
     'Library/LaunchDaemons/org.unixnu.graphics-log.plist',
+    # 上一版用 caffeinate 把屏幕钉亮（功耗高），这一版不再装它，并顺手剔除镜像里的旧副本
+    'Library/LaunchDaemons/org.unixnu.desktop-awake.plist',
+    'daemons/org.unixnu.desktop-awake.plist',
     # The loginwindow preferences belong to the Data seed (--auto-login); drop any copy this
     # addon used to carry so it can never overwrite what seed wrote.
     'Library/Preferences/com.apple.loginwindow.plist',
@@ -93,30 +96,24 @@ fi
 /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser -string "$user"
 /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked -bool false
 
-# 4. no dim, no idle sleep, no screensaver
-/usr/bin/pmset -a displaysleep 0 sleep 0 2>&1
-/usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 0 2>&1
+# 4. 省电 + 免密：屏幕照常熄灭（5 分钟），但唤醒不要求密码。
+#    不再用 caffeinate 把屏幕钉亮——那是上一版功耗高的原因。
+/usr/bin/pmset -a displaysleep 5 sleep 0 disksleep 0 2>&1
+/usr/bin/defaults write /Library/Preferences/com.apple.screensaver askForPassword -int 0
+/usr/bin/defaults write /Library/Preferences/com.apple.screensaver askForPasswordDelay -int 0
+/usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver idleTime -int 300 2>&1
+/usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver askForPassword -int 0 2>&1
+/usr/bin/sudo -H -u "$user" /usr/bin/defaults -currentHost write com.apple.screensaver askForPasswordDelay -int 0 2>&1
+/usr/bin/echo "askForPassword=$(/usr/bin/defaults -currentHost read com.apple.screensaver askForPassword 2>&1)"
 
-# 5. tell the login window what happened, then restart it so it re-reads the two files
-banner="UNIXNU S2 etc=$etc kcp=$kcp"
+# 5. 只写一条状态到登录窗口底部，不重启 loginwindow（避免打断已经成功的自动登录）
+banner="UNIXNU S3 etc=$etc kcp=$kcp nosleep=0 nopass=1"
 /usr/bin/defaults write /Library/Preferences/com.apple.loginwindow LoginwindowText -string "$banner"
 /bin/echo "banner=$banner"
 /usr/bin/logger -t UniXNUAutoLogin "$banner"
-attempt=0
-while [ "$attempt" -lt 3 ]; do
-    attempt=$((attempt + 1))
-    if [ "$( /usr/bin/stat -f '%Su' /dev/console 2>/dev/null )" = "$user" ]; then
-        /bin/echo "attempt $attempt: user already owns the console"
-        break
-    fi
-    /usr/bin/killall -TERM loginwindow 2>/dev/null || :
-    /bin/sleep 15
-done
-/usr/bin/stat -f '%Su %u' /dev/console 2>&1
 /bin/ps -axo pid,ppid,user,etime,comm | /usr/bin/awk 'NR == 1 || /loginwindow|WindowServer|Finder|Dock|caffeinate/'
 /bin/echo "---- end ----"
-/bin/sleep 60
-/bin/echo "still alive boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid)"
+/bin/sleep 30
 '''
 
 
@@ -153,13 +150,11 @@ def main():
                ProgramArguments=['/bin/sh', HELPER_PREFIX + 'install.sh'],
                StandardOutPath='/private/var/log/unixnu-autologin.log',
                StandardErrorPath='/private/var/log/unixnu-autologin.log')
-    awake = dict(Label='org.unixnu.desktop-awake', RunAtLoad=True, KeepAlive=True,
-                 ProgramArguments=['/usr/bin/caffeinate', '-d', '-i', '-s'])
+    awake = None  # 不再安装 caffeinate 常亮守护（功耗高）
     additions = [(ADDON_HELPER + 'user', 0o644, (args.user + '\n').encode()),
                  (ADDON_HELPER + 'kcpassword', 0o600, encoded),
                  (ADDON_HELPER + 'install.sh', 0o755, INSTALLER.replace('@BASE@', HELPER_PREFIX.rstrip('/')).encode()),
-                 (JOB_PATH, 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML)),
-                 (AWAKE_PATH, 0o644, plistlib.dumps(awake, fmt=plistlib.FMT_XML))]
+                 (JOB_PATH, 0o644, plistlib.dumps(job, fmt=plistlib.FMT_XML))]
     names = {name for name, _, _ in additions} | LEGACY
     files = [entry for entry in original if entry[0] not in names] + additions
     os.umask(0o077)
