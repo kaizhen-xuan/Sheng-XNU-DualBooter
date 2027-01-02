@@ -34,6 +34,9 @@ workflows:
         MACOS_PARTITION_GIB: "160"
         UNIXNU_UNIQUE_CHIP_ID: "00000001"
         UNIXNU_LAB_PASSWORD: "password"
+        # runtime.py 第 96-103 行：init_data 且 skip_setup 时，自动拼上
+        # --user-stdin --auto-login，账户名取这个变量
+        UNIXNU_LAB_USER: "unixnu"
         UNIXNU_ALLOW_MISSING_FIRMWARE: "0"
 
     scripts:
@@ -194,12 +197,17 @@ workflows:
           export UNIXNU_SHENG_REF="v1.0.0"
           export UNIXNU_REF="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
           export UEFI_REF="f8cd5789f33614fabee0901fbb512b050efbaa58"
-          # 固定 Data seed：UUID 必须与设备上已初始化的 Data overlay 一致，
-          # 否则换镜像就会出现"黑屏+光标"（Data 挂不上，WindowServer 起不来）
-          SEED_DBR="$CM_BUILD_DIR/seed/data.dbr"
-          if [ ! -f "$SEED_DBR" ]; then echo "FATAL: 缺少固定 Data seed: $SEED_DBR"; exit 1; fi
-          echo "seed: $SEED_DBR"
-          shasum -a 256 "$SEED_DBR"
+          # Data seed：改用官方 --init-data 现场生成，不再固定仓库里那份 seed/data.dbr。
+          # 原因：仓库的 data.dbr 是作者手工产出的，里面没有 --auto-login 的两个文件
+          # （make-macos-data-seed.py 第 268-273 行：autoLoginUser + /private/etc/kcpassword），
+          # 所以每次开机都会落到密码框。用 --init-data 时，UniXNU runtime.py 第 96-103 行
+          # 会自动给种子命令补上 --skip-setup --user-stdin --auto-login（账户取 UNIXNU_LAB_USER，
+          # 密码取 UNIXNU_LAB_PASSWORD），这是作者文档 docs-macos-zh.md 第 141-143 行的正规路径。
+          # 代价：新种子会换一个 Data 卷 UUID，设备上必须重新 Initialize macOS Data（清空 macOS Data），
+          # 内核也会按新 UUID 重新编译，所以这次构建不会命中旧的 runtime/data.dbr 缓存。
+          if [ -f "$CM_BUILD_DIR/seed/data.dbr" ]; then
+            echo "注意：仓库内 seed/data.dbr 本次不使用（改为 CI 现场生成）"
+          fi
           echo "unixnu-sheng ref : $UNIXNU_SHENG_REF"
           echo "core ref         : $UNIXNU_REF"
           echo "uefi ref         : $UEFI_REF"
@@ -210,7 +218,7 @@ workflows:
             --ram 12gb \
             --os macos \
             --page-size 16k \
-            --data-ramdisk "$SEED_DBR" \
+            --init-data \
             --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
             --unixnu-ref "$UNIXNU_REF" \
             --uefi-ref "$UEFI_REF"
@@ -234,6 +242,28 @@ workflows:
           date -u
           echo "--- 产物 ---"
           ls -lR "$CM_BUILD_DIR/dist" | head -n 80
+
+      - name: 4 校验 Data seed 是否带自动登录（autoLoginUser + kcpassword）
+        script: |
+          set -uo pipefail
+          S="$CM_BUILD_DIR/dist/seed/data.dbr"
+          if [ ! -f "$S" ]; then echo "FATAL: 没有产出新的 data.dbr —— --init-data 没生效"; exit 1; fi
+          ls -l "$S"
+          shasum -a 256 "$S"
+          cat > /tmp/seedcheck.py <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+print('seed size', len(data), 'bytes')
+for key in (b'autoLoginUser', b'kcpassword', b'unixnu', b'AppleSetupDone'):
+    print('  %-16s hits %d  first %d' % (key.decode(), data.count(key), data.find(key)))
+ok = bool(data.count(b'autoLoginUser')) and bool(data.count(b'kcpassword'))
+print('auto-login:', 'present' if ok else 'MISSING')
+sys.exit(0 if ok else 3)
+PY
+          python3 /tmp/seedcheck.py "$S"
+          rc=$?
+          echo "seed check rc=$rc (3 = no auto-login in seed, do not flash this build)"
+          exit $rc
 
     artifacts:
       - dist/dualboot/*.img
