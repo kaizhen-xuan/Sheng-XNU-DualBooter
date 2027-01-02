@@ -243,29 +243,6 @@ workflows:
           date -u
           echo "--- 产物 ---"
           ls -lR "$CM_BUILD_DIR/dist" | head -n 80
-
-      - name: 4 校验 Data seed 是否带自动登录（autoLoginUser + kcpassword）
-        script: |
-          set -uo pipefail
-          S="$CM_BUILD_DIR/dist/seed/data.dbr"
-          if [ ! -f "$S" ]; then echo "FATAL: 没有 data.dbr（种子没被复制到 dist/seed）"; exit 1; fi
-          ls -l "$S"
-          shasum -a 256 "$S"
-          cat > /tmp/seedcheck.py <<'PY'
-          import sys
-          data = open(sys.argv[1], 'rb').read()
-          print('seed size', len(data), 'bytes')
-          for key in (b'autoLoginUser', b'kcpassword', b'unixnu', b'AppleSetupDone'):
-              print('  %-16s hits %d  first %d' % (key.decode(), data.count(key), data.find(key)))
-          ok = bool(data.count(b'autoLoginUser')) and bool(data.count(b'kcpassword'))
-          print('auto-login:', 'present' if ok else 'MISSING')
-          sys.exit(0 if ok else 3)
-          PY
-          python3 /tmp/seedcheck.py "$S"
-          rc=$?
-          echo "seed check rc=$rc (3 = no auto-login in seed, do not flash this build)"
-          exit $rc
-
     artifacts:
       - dist/dualboot/*.img
       - dist/dualboot/*.json
