@@ -270,6 +270,8 @@ fi
 # 改为：把 patch 后的 addon 直接换进 payload.img（未压缩 FAT16），再用 unixnu bootimg 重封。
 # 不动 Data 种子、不动内核参数、不改卷 UUID。整段失败不阻断出包，只打印诊断。
 AUTOLOGIN_USER="${UNIXNU_AUTOLOGIN_USER-unixnu}"
+# 显式总开关：UNIXNU_AUTOLOGIN=0 时跳过自动登录 addon（作者固定种子里已自带 autoLoginUser + kcpassword）
+if [ "${UNIXNU_AUTOLOGIN:-1}" = "0" ]; then AUTOLOGIN_USER=""; fi
 if [ -n "$AUTOLOGIN_USER" ]; then
   echo "autologin: begin (user=$AUTOLOGIN_USER, password ${UNIXNU_LAB_PASSWORD:+set})"
   set +e
