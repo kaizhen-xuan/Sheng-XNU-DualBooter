@@ -71,19 +71,21 @@ def compute_geometry(userdata: dict, partition_gib: int) -> dict:
     }
 
 
-EXTRA_MACOS_ARGS = ("dpu-layers=1", "boot-progress=2", "vc-text=1")
-AKS_IDENTITY_FROM = "aks-data-identity=1"
-AKS_IDENTITY_TO = "aks-data-identity=2"
+EXTRA_MACOS_ARGS = ("boot-progress=2",)
 MACOS_SECTION_MARKERS = ("os_overrides", "macos-27.3")
 KERNEL_ARG_BYTE_LIMIT = 999
 
 
-def force_single_layer_scanout(text: str) -> str:
-    """Append dpu-layers=1 to the macOS kernel command line.
+def patch_macos_kernel_args(text: str) -> str:
+    """Append boot-progress=2 to the macOS kernel command line and nothing else.
 
-    The sm8550 feed enables multi-layer DPU 9.0 scanout by default, which shows
-    the documented cursor-only black screen; dpu-layers=1 opts back into the
-    hardware-verified single-layer direct scanout path.
+    UniXNU-sheng v1.1.2 board.toml already carries the correct defaults:
+    aks-data-identity=1 (keeps existing keychains / Apple ID across boots; the
+    installer menu entry overrides it with data-reset=1 aks-data-identity=2)
+    and 4-layer DPU 9.0 scanout.  Forcing dpu-layers=1 selected the old
+    single-layer path, and forcing aks-data-identity=2 rotated the AKS
+    identity on every boot, so neither value is rewritten here.  The v1.1.2
+    macOS list is 930 bytes; appending boot-progress=2 makes 946 <= 999.
     """
     out = []
     section = None
@@ -102,7 +104,6 @@ def force_single_layer_scanout(text: str) -> str:
         if wanted and stripped.startswith('"kernel_args"') and stripped.endswith("]"):
             items = body.split("[", 1)[1].rsplit("]", 1)[0]
             flags = [item.strip().strip('"').strip() for item in items.split(",") if item.strip()]
-            flags = [AKS_IDENTITY_TO if a == AKS_IDENTITY_FROM else a for a in flags]
             for extra in EXTRA_MACOS_ARGS:
                 if extra not in flags:
                     flags.append(extra)
@@ -214,7 +215,7 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         geometry["unixnu_last_lba"],
         data_gib,
     )
-    board_text = force_single_layer_scanout(board_text)
+    board_text = patch_macos_kernel_args(board_text)
     root_text = patch_root_layout_text(root_layout_path.read_text())
 
     # Validate the patched TOML before writing either file.
