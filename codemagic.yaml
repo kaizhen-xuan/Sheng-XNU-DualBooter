@@ -37,10 +37,8 @@ workflows:
         # runtime.py 第 96-103 行：init_data 且 skip_setup 时，自动拼上
         # --user-stdin --auto-login，账户名取这个变量
         UNIXNU_LAB_USER: "unixnu"
-        # 关掉我加的自动登录 addon：作者固定种子里本来就有 autoLoginUser + kcpassword，
-        # 不需要再在运行时补，留着只会多一层可能打架的改动。
-        # 用真实值开关（0 = 跳过），不再用空字符串——Codemagic 的配置校验对空变量值不友好。
-        UNIXNU_AUTOLOGIN: "0"
+        # addon 重新启用：这一版只做「屏幕正常熄灭 + 唤醒免密」，不再装 caffeinate 常亮。
+        # 账户名用脚本默认值 unixnu；要临时关掉它就把 UNIXNU_AUTOLOGIN 设成 "0"。
         UNIXNU_ALLOW_MISSING_FIRMWARE: "0"
 
     scripts:
@@ -80,10 +78,11 @@ workflows:
             sudo xcode-select -s "$SEL/Contents/Developer"
             DEVELOPER_DIR="$SEL/Contents/Developer" xcodebuild -version
           else
-            echo ">>> 没有 Xcode 26.x，下一步启用 clang 包装器兜底"
-            echo "NO_OLD_XCODE=1" >> "$CM_ENV"
+            echo ">>> 没有 Xcode 26.x：Xcode 27 的 SDK 会让 NativeAdrenoMetal 链接缺 nmba_* 符号"
+            echo ">>> 这一跑直接失败（几十秒内退出），不浪费构建额度；换一台有 26.x 的机器再点。"
+            ls -1 /Applications | grep -i xcode || true
             xcodebuild -version || true
-            xcode-select -p || true
+            exit 1
           fi
 
       - name: 2 装构建工具链（含 clang 兜底包装器）
