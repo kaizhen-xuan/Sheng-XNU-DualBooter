@@ -210,14 +210,13 @@ workflows:
           export UNIXNU_SHENG_REF="v1.1.2"
           export UNIXNU_REF="114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
           export UEFI_REF="f8cd5789f33614fabee0901fbb512b050efbaa58"
-          # 私有 Data seed：不再复用作者固定那份 seed/data.dbr
-          # （UUID 90F179E3-6151-4AD6-B26E-0DC8FB00ADEC，全设备同一个）。
-          # 改为 --init-data：本次构建用私有 UNIXNU_UNIQUE_CHIP_ID 现场生成新 seed
-          # （新 UUID + 私有 Wi-Fi/BT MAC），账户 unixnu / UNIXNU_LAB_PASSWORD。
-          # 代价：设备上已有 macOS Data 必须重新初始化一次（菜单 Initialize macOS Data
-          # and boot，data-reset=1 + aks-data-identity=2 由安装入口自带），旧 Data 会清空。
+          # Data seed：复用作者固定那份 seed/data.dbr（UUID 90F179E3-6151-4AD6-B26E-0DC8FB00ADEC），
+          # 与设备上已初始化的 Data 同号，刷入后不需要再 Initialize，现有数据与账户保留。
+          # 注意：不要用 --init-data，那会现场生成新 UUID，刷入后必须重新初始化 Data（清空）。
           SEED_DBR="$CM_BUILD_DIR/seed/data.dbr"
-          echo "author seed (不再使用): $SEED_DBR"
+          if [ ! -f "$SEED_DBR" ]; then echo "FATAL: 缺少固定 Data seed: $SEED_DBR"; exit 1; fi
+          echo "seed: $SEED_DBR"
+          shasum -a 256 "$SEED_DBR"
           echo "chip id          : $UNIXNU_UNIQUE_CHIP_ID"
           echo "lab user         : ${UNIXNU_LAB_USER:-<未设置>}"
           echo "unixnu-sheng ref : $UNIXNU_SHENG_REF"
@@ -229,9 +228,9 @@ workflows:
           bash scripts/build-dualboot.sh \
             --partition-gib "$MACOS_PARTITION_GIB" \
             --ram 12gb \
-            --os macos \
+            --os macos-27.3-26C5035r \
             --page-size 16k \
-            --init-data \
+            --data-ramdisk "$SEED_DBR" \
             --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
             --unixnu-ref "$UNIXNU_REF" \
             --uefi-ref "$UEFI_REF" \
