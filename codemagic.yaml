@@ -6,6 +6,12 @@
 # 免费额度：250 macOS 分钟/月，单次上限 120 分钟，1 个并发。
 # 因此这里只建 12gb 一个 RAM 目标（不建 8gb/16gb），并把耗时的 brew 缓存起来。
 #
+# 2027-01-02 v1.1.2 升级：基线从 v1.0.0 换到 UniXNU-sheng v1.1.2（main 同提交），
+#   core / NativeMetal / uefi 全取 v1.1.2 configs/companion-pins.toml；
+#   patch 脚本不再强制 dpu-layers=1 / vc-text=1，也不再改 aks-data-identity；
+#   seed 改为 --init-data 现场生成（私有 chip id），不再用作者固定 seed，
+#   因此设备上已有 macOS Data 必须重新 Initialize 一次（旧 Data 会清空）。
+#
 # 第 9 轮失败：v1.0.0 组合下 uefi-sheng 会从源码编 EDK2 BaseTools，
 #   make: *** [VfrCompile] Error 2 —— 用了 Xcode 27.2 的 SDK，sprintf 弃用告警把编译打断。
 # 上游 v1.0.0 package.yml 专门 select Xcode 26.x 规避。这里做三重保险：
@@ -32,11 +38,12 @@ workflows:
         HOMEBREW_NO_ENV_HINTS: "1"
         # 与设备上已落盘的 GPT 一致：unixnu = 160 GiB
         MACOS_PARTITION_GIB: "160"
-        UNIXNU_UNIQUE_CHIP_ID: "00000001"
-        # NativeMetal 必须钉到与内核配套的那一版（UniXNU components.toml 的 revision）。
-        # 不钉就会拉 main：2027-01-02 02:52 上游合进 PR #119（binary archives），
-        # 引入 nmba_* 符号而配套的 build-native-metal-plugin.py 还没跟着改，链接直接缺符号失败。
-        UNIXNU_NATIVEMETAL_REF: "677cdbbbf86035ee912ffb716b95d8339c5664fe"
+        # 私有 8 位十六进制 chip id（替代全设备共用的 00000001）：序列号、
+        # Wi-Fi/蓝牙 MAC 与 AKS 派生都从它来；配合 --init-data 生成私有 seed。
+        UNIXNU_UNIQUE_CHIP_ID: "5a7c3e91"
+        # NativeMetal 钉到与内核配套的那一版（v1.1.2 companion-pins.toml）。
+        # 不钉就会拉 main；上游 main 的 binary archives 与配套插件可能不同步，链接缺 nmba_* 符号。
+        UNIXNU_NATIVEMETAL_REF: "2ff51c48d99817a3ae586108388e8a3af4cd219b"
         UNIXNU_LAB_PASSWORD: "password"
         # runtime.py 第 96-103 行：init_data 且 skip_setup 时，自动拼上
         # --user-stdin --auto-login，账户名取这个变量
@@ -198,22 +205,25 @@ workflows:
           date -u
           echo "DEVELOPER_DIR=${DEVELOPER_DIR:-<未设置>}"
           echo "PATH=$PATH"
-          # v1.0.0 组合：设备仓 tag v1.0.0 = 57c10652（社区实测进桌面的版本）
-          # core 必须显式 pin 到 6a8a3639（v1.0.0 当时 main 的位置），今天的 main 是 WIP
-          export UNIXNU_SHENG_REF="v1.0.0"
-          export UNIXNU_REF="6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+          # v1.1.2 组合：UniXNU-sheng tag v1.1.2 = d08f67e1（与 main 同一提交）
+          # core / uefi / NativeMetal 全部取 v1.1.2 configs/companion-pins.toml 的 pin
+          export UNIXNU_SHENG_REF="v1.1.2"
+          export UNIXNU_REF="114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
           export UEFI_REF="f8cd5789f33614fabee0901fbb512b050efbaa58"
-          # Data seed：回到作者固定那一份 seed/data.dbr。
-          # 实测它里面已经有 {autoLoginUser: unixnu} 和 /private/etc/kcpassword，
-          # 也就是官方引导 + 官方种子本来就能自动登录；设备当前 Data 也是用它初始化的
-          # （UUID 90F179E3-6151-4AD6-B26E-0DC8FB00ADEC），所以这颗镜像不需要再 Initialize。
+          # 私有 Data seed：不再复用作者固定那份 seed/data.dbr
+          # （UUID 90F179E3-6151-4AD6-B26E-0DC8FB00ADEC，全设备同一个）。
+          # 改为 --init-data：本次构建用私有 UNIXNU_UNIQUE_CHIP_ID 现场生成新 seed
+          # （新 UUID + 私有 Wi-Fi/BT MAC），账户 unixnu / UNIXNU_LAB_PASSWORD。
+          # 代价：设备上已有 macOS Data 必须重新初始化一次（菜单 Initialize macOS Data
+          # and boot，data-reset=1 + aks-data-identity=2 由安装入口自带），旧 Data 会清空。
           SEED_DBR="$CM_BUILD_DIR/seed/data.dbr"
-          if [ ! -f "$SEED_DBR" ]; then echo "FATAL: 缺少固定 Data seed: $SEED_DBR"; exit 1; fi
-          echo "seed: $SEED_DBR"
-          shasum -a 256 "$SEED_DBR"
+          echo "author seed (不再使用): $SEED_DBR"
+          echo "chip id          : $UNIXNU_UNIQUE_CHIP_ID"
+          echo "lab user         : ${UNIXNU_LAB_USER:-<未设置>}"
           echo "unixnu-sheng ref : $UNIXNU_SHENG_REF"
           echo "core ref         : $UNIXNU_REF"
           echo "uefi ref         : $UEFI_REF"
+          echo "nativemetal ref  : $UNIXNU_NATIVEMETAL_REF"
           echo "CLANG_BIN        : ${CLANG_BIN:-<未设置>}"
           set +e
           bash scripts/build-dualboot.sh \
@@ -221,7 +231,7 @@ workflows:
             --ram 12gb \
             --os macos \
             --page-size 16k \
-            --data-ramdisk "$SEED_DBR" \
+            --init-data \
             --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
             --unixnu-ref "$UNIXNU_REF" \
             --uefi-ref "$UEFI_REF" \
@@ -246,6 +256,31 @@ workflows:
           date -u
           echo "--- 产物 ---"
           ls -lR "$CM_BUILD_DIR/dist" | head -n 80
+
+      - name: 4 产物自检（内核参数 / seed / SHA）
+        script: |
+          set -euo pipefail
+          ADD="$CM_BUILD_DIR/dist"
+          echo "--- dualboot ---"
+          ls -l "$ADD/dualboot" || true
+          echo "--- SHA256SUMS ---"
+          ( cd "$ADD/dualboot" && shasum -a 256 -c SHA256SUMS ) || echo "WARN: SHA256SUMS 校验未通过"
+          echo "--- 内核命令行（应为 v1.1.2 默认 + boot-progress=2）---"
+          python3 - "$ADD/images/package.manifest.json" <<'PY' || true
+          import json, sys
+          j = json.load(open(sys.argv[1], encoding="utf-8"))
+          cmd = j.get("kernel_command_line", "")
+          print("kernel_command_line_bytes:", j.get("kernel_command_line_bytes"), "len:", len(cmd.encode()))
+          for bad in ("aks-data-identity=2", "dpu-layers=1", "vc-text=1"):
+              print("  must be absent ", bad, "->", bad in cmd)
+          for good in ("aks-data-identity=1", "aks-keybag=1", "boot-progress=2"):
+              print("  must be present", good, "->", good in cmd)
+          print("runtime:", json.dumps(j.get("runtime"), ensure_ascii=False)[:500])
+          PY
+          echo "--- seed（--init-data 生成的新 seed）---"
+          ls -l "$ADD/seed" || true
+          echo "--- unixnu-patch.json ---"
+          cat "$CM_BUILD_DIR/work/unixnu-patch.json" || true
     artifacts:
       - dist/dualboot/*.img
       - dist/dualboot/*.json
