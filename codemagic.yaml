@@ -37,6 +37,10 @@ workflows:
         # runtime.py 第 96-103 行：init_data 且 skip_setup 时，自动拼上
         # --user-stdin --auto-login，账户名取这个变量
         UNIXNU_LAB_USER: "unixnu"
+        # 官方 macOS payload 的菜单超时是 1 秒（board.toml 第 302 行 "timeout" = 1），
+        # 一秒后自动选 Boot；没有键盘时根本点不到 "Initialize macOS Data and boot"。
+        # tools/patch_unixnu_sheng.py 会把它改成这个值（只影响菜单停留时间）。
+        SHENG_MENU_TIMEOUT: "15"
         UNIXNU_ALLOW_MISSING_FIRMWARE: "0"
 
     scripts:
