@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -107,11 +106,6 @@ def force_single_layer_scanout(text: str) -> str:
             for extra in EXTRA_MACOS_ARGS:
                 if extra not in flags:
                     flags.append(extra)
-            # Opt-in: bake the one-shot Data reset into the command line for a headless
-            # "Initialize macOS Data" (the menu entry is unreachable without a keyboard).
-            if os.environ.get("SHENG_DATA_RESET", "").strip().lower() in {"1", "yes", "true"}:
-                if "data-reset=1" not in flags:
-                    flags.append("data-reset=1")
             head = body.split("[", 1)[0]
             body = head + "[" + ", ".join('"' + a + '"' for a in flags) + "]"
             joined = " ".join(flags)
@@ -124,38 +118,6 @@ def force_single_layer_scanout(text: str) -> str:
         out.append(body + newline)
     if changed != 1:
         raise PatchError(f"board.toml: expected one macOS kernel_args list, found {changed}")
-    return "".join(out)
-
-
-def extend_menu_timeout(text: str, seconds: int) -> str:
-    """Raise the macOS payload menu timeout (board.toml [.."payload"] timeout).
-
-    The upstream macOS profile auto-selects "Boot" one second after the menu appears, which makes
-    "Initialize macOS Data and boot" unreachable when the device has no keyboard and the panel is
-    the only input. A longer timeout keeps the menu on screen long enough to tap the entry.
-    """
-    out = []
-    section = None
-    changed = 0
-    for raw in text.splitlines(keepends=True):
-        newline = "\n" if raw.endswith("\n") else ""
-        body = raw[:-1] if raw.endswith("\n") else raw
-        stripped = body.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped
-        wanted = (
-            section is not None
-            and all(marker in section for marker in MACOS_SECTION_MARKERS)
-            and section.rstrip(']').endswith('"payload"')
-        )
-        if wanted:
-            match = re.match(r'^(\s*)"?timeout"?\s*=\s*\d+(.*)$', body)
-            if match:
-                body = f'{match.group(1)}"timeout" = {seconds}{match.group(2)}'
-                changed += 1
-        out.append(body + newline)
-    if changed != 1:
-        raise PatchError(f'board.toml: expected one macOS payload "timeout", found {changed}')
     return "".join(out)
 
 
@@ -253,15 +215,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         data_gib,
     )
     board_text = force_single_layer_scanout(board_text)
-    menu_timeout = os.environ.get("SHENG_MENU_TIMEOUT", "").strip()
-    if menu_timeout:
-        try:
-            seconds = int(menu_timeout)
-        except ValueError as exc:
-            raise PatchError(f"SHENG_MENU_TIMEOUT must be an integer, got {menu_timeout!r}") from exc
-        if not 1 <= seconds <= 120:
-            raise PatchError("SHENG_MENU_TIMEOUT must be between 1 and 120 seconds")
-        board_text = extend_menu_timeout(board_text, seconds)
     root_text = patch_root_layout_text(root_layout_path.read_text())
 
     # Validate the patched TOML before writing either file.
@@ -280,10 +233,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     value = macos.get("payload", {}).get("runtime", {}).get("data_gib")
     if value is not None and value != data_gib:
         raise PatchError("patched macOS data_gib validation failed")
-    if menu_timeout:
-        value = macos.get("payload", {}).get("timeout")
-        if value != seconds:
-            raise PatchError("patched macOS payload timeout validation failed")
 
     # Check GitHub output format early too.
     report = {
