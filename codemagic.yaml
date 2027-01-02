@@ -33,6 +33,10 @@ workflows:
         # 与设备上已落盘的 GPT 一致：unixnu = 160 GiB
         MACOS_PARTITION_GIB: "160"
         UNIXNU_UNIQUE_CHIP_ID: "00000001"
+        # NativeMetal 必须钉到与内核配套的那一版（UniXNU components.toml 的 revision）。
+        # 不钉就会拉 main：2027-01-02 02:52 上游合进 PR #119（binary archives），
+        # 引入 nmba_* 符号而配套的 build-native-metal-plugin.py 还没跟着改，链接直接缺符号失败。
+        UNIXNU_NATIVEMETAL_REF: "677cdbbbf86035ee912ffb716b95d8339c5664fe"
         UNIXNU_LAB_PASSWORD: "password"
         # runtime.py 第 96-103 行：init_data 且 skip_setup 时，自动拼上
         # --user-stdin --auto-login，账户名取这个变量
@@ -78,11 +82,10 @@ workflows:
             sudo xcode-select -s "$SEL/Contents/Developer"
             DEVELOPER_DIR="$SEL/Contents/Developer" xcodebuild -version
           else
-            echo ">>> 没有 Xcode 26.x：Xcode 27 的 SDK 会让 NativeAdrenoMetal 链接缺 nmba_* 符号"
-            echo ">>> 这一跑直接失败（几十秒内退出），不浪费构建额度；换一台有 26.x 的机器再点。"
-            ls -1 /Applications | grep -i xcode || true
+            echo ">>> 没有 Xcode 26.x，下一步启用 clang 包装器兜底"
+            echo "NO_OLD_XCODE=1" >> "$CM_ENV"
             xcodebuild -version || true
-            exit 1
+            xcode-select -p || true
           fi
 
       - name: 2 装构建工具链（含 clang 兜底包装器）
@@ -221,7 +224,8 @@ workflows:
             --data-ramdisk "$SEED_DBR" \
             --unixnu-sheng-ref "$UNIXNU_SHENG_REF" \
             --unixnu-ref "$UNIXNU_REF" \
-            --uefi-ref "$UEFI_REF"
+            --uefi-ref "$UEFI_REF" \
+            --nativemetal-ref "$UNIXNU_NATIVEMETAL_REF"
           BUILD_RC=$?
           set -e
           if [ "${BUILD_RC:-1}" -ne 0 ]; then
